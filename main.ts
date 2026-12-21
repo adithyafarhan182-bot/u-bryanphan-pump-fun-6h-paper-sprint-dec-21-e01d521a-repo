@@ -288,10 +288,27 @@ function exitOrders(state: BotState): OrderInput[] {
 interface Candidate {
   mint: string;
   score: number;
+  // Pace filler: a weaker-signal coin taken small only because the
+  // distinct-coin guardrail pace is behind. Missing the 20-coin bar ranks
+  // below every compliant entry, so a small, disciplined filler trade is
+  // worth far more than a pristine but non-compliant score.
+  filler: boolean;
+}
+
+// True when the distinct-coin pace is badly behind the guardrail schedule:
+// after the first half hour, holding less than 70% of the coins the pace
+// calls for. The final window is only 6 hours, so this cannot wait.
+function paceDesperate(): boolean {
+  if (startSec === null) return false;
+  const elapsed = nowSec - startSec;
+  if (elapsed < 900) return false;
+  const required = DISTINCT_TARGET * Math.min(1, elapsed / PACE_HORIZON_SEC);
+  return distinctBought.size < required * 0.85;
 }
 
 function entryCandidates(state: BotState, touched: Set<string>): Candidate[] {
   const scale = paceScaler();
+  const desperate = paceDesperate();
   const out: Candidate[] = [];
   for (const mint of touched) {
     const s = stats.get(mint);
@@ -306,18 +323,32 @@ function entryCandidates(state: BotState, touched: Set<string>): Candidate[] {
     const total = flow.buySol + flow.sellSol;
     if (total <= 0) continue;
     const buyShare = flow.buySol / total;
-    if (net < MIN_NET_FLOW_SOL * scale) continue;
-    if (buyShare < MIN_BUY_SHARE - (1 - scale) * 0.1) continue;
-    if (flow.uniqueBuyers < Math.ceil(MIN_UNIQUE_BUYERS * scale)) continue;
-    if (flow.buyCount < Math.ceil(MIN_BUY_COUNT * scale)) continue;
-    if (flow.largestBuySol > flow.buySol * MAX_SINGLE_BUY_SHARE) continue;
-    if (s.creatorSellSol > flow.buySol * MAX_CREATOR_SELL_SHARE) continue;
     const oldPrice = priceAgo(s, 60);
     if (oldPrice === null || oldPrice <= 0 || s.lastPrice <= 0) continue;
     const rise = s.lastPrice / oldPrice - 1;
-    if (rise < MIN_PRICE_RISE_60S * scale || rise > MAX_PRICE_RISE_60S) continue;
+    const strong =
+      net >= MIN_NET_FLOW_SOL * scale &&
+      buyShare >= MIN_BUY_SHARE - (1 - scale) * 0.1 &&
+      flow.uniqueBuyers >= Math.ceil(MIN_UNIQUE_BUYERS * scale) &&
+      flow.buyCount >= Math.ceil(MIN_BUY_COUNT * scale) &&
+      flow.largestBuySol <= flow.buySol * MAX_SINGLE_BUY_SHARE &&
+      s.creatorSellSol <= flow.buySol * MAX_CREATOR_SELL_SHARE &&
+      rise >= MIN_PRICE_RISE_60S * scale &&
+      rise <= MAX_PRICE_RISE_60S;
+    // Weak-but-not-reckless bar for pace fillers: still net inflow, still a
+    // crowd rather than one wallet, still rising, creator not dumping.
+    const weak =
+      net >= 0.25 &&
+      buyShare >= 0.60 &&
+      flow.uniqueBuyers >= 4 &&
+      flow.buyCount >= 5 &&
+      flow.largestBuySol <= flow.buySol * 0.5 &&
+      s.creatorSellSol <= flow.buySol * 0.25 &&
+      rise >= 0.01 &&
+      rise <= MAX_PRICE_RISE_60S;
+    if (!strong && !(weak && desperate)) continue;
     const score = net * buyShare * Math.log2(1 + flow.uniqueBuyers);
-    out.push({ mint, score });
+    out.push({ mint, score: strong ? score : score - 1000, filler: !strong });
   }
   out.sort((a, b) => b.score - a.score || (a.mint < b.mint ? -1 : 1));
   return out;
@@ -330,8 +361,14 @@ function entryOrders(state: BotState, touched: Set<string>, slotsFree: number): 
   const freeCashSol = Number(state.freeCashLamports()) / SOL;
   for (const cand of entryCandidates(state, touched)) {
     if (orders.length >= slotsFree) break;
+    // A filler must never take the last slots: a strong signal arriving a
+    // minute later is worth more than guardrail pace bought a minute early.
+    if (cand.filler && slotsFree - orders.length <= 2) continue;
     const capSol = Number(state.maxBuyLamports(cand.mint)) / SOL;
-    const sizeSol = Math.min(TARGET_BUY_SOL, capSol * 0.95, freeCashSol * 0.25);
+    // Fillers are sized for the guardrail, not for profit: just clear of the
+    // 0.01 SOL round-trip bar, so a bad filler costs a few thousandths.
+    const target = cand.filler ? 0.018 : TARGET_BUY_SOL;
+    const sizeSol = Math.min(target, capSol * 0.95, freeCashSol * 0.25);
     if (sizeSol < MIN_BUY_SOL) continue;
     const s = stats.get(cand.mint);
     if (!s) continue;
