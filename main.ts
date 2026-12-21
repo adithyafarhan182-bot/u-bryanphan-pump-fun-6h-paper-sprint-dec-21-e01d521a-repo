@@ -20,35 +20,35 @@ import type { Batch, BotState, OrderInput } from './vendor/makefun-bot.ts';
 const SOL = 1_000_000_000;
 
 // ---- entry gates (see README for the reasoning behind each number) ----
-const MIN_RESERVE_SOL = 2.5; // curve must already hold real SOL
-const MAX_RESERVE_SOL = 55; // past this the easy part of the curve is gone
-const MIN_AGE_SEC = 20; // let the first bundle/dev trades print first
-const MAX_AGE_SEC = 900; // stale coins rarely start a fresh run
-const FLOW_WINDOW_SEC = 90;
-const MIN_NET_FLOW_SOL = 1.2; // net buy volume inside the window
-const MIN_BUY_SHARE = 0.68; // buys / (buys + sells) by volume
-const MIN_UNIQUE_BUYERS = 7;
-const MIN_BUY_COUNT = 9;
-const MIN_PRICE_RISE_60S = 0.05;
-const MAX_PRICE_RISE_60S = 1.5; // already parabolic: chasing, skip
-const MAX_SINGLE_BUY_SHARE = 0.45; // one wallet is not a crowd
-const MAX_CREATOR_SELL_SHARE = 0.2; // creator dumping into the bid: skip
-const TARGET_BUY_SOL = 0.12;
+const MIN_RESERVE_SOL = 1.5; // curve must already hold real SOL
+const MAX_RESERVE_SOL = 20; // past this the easy part of the curve is gone
+const MIN_AGE_SEC = 10; // let the first bundle/dev trades print first
+const MAX_AGE_SEC = 420; // stale coins rarely start a fresh run
+const FLOW_WINDOW_SEC = 60;
+const MIN_NET_FLOW_SOL = 1.5; // net buy volume inside the window
+const MIN_BUY_SHARE = 0.75; // buys / (buys + sells) by volume
+const MIN_UNIQUE_BUYERS = 10;
+const MIN_BUY_COUNT = 11;
+const MIN_PRICE_RISE_60S = 0.03;
+const MAX_PRICE_RISE_60S = 0.9; // already parabolic: chasing, skip
+const MAX_SINGLE_BUY_SHARE = 0.35; // one wallet is not a crowd
+const MAX_CREATOR_SELL_SHARE = 0.10; // creator dumping into the bid: skip
+const TARGET_BUY_SOL = 0.20;
 const MIN_BUY_SOL = 0.015; // guardrail round trip is 0.01; stay clear of it
 const BUY_SLIPPAGE_BPS = 1000;
 
 // ---- exit discipline (ratios are price / all-in entry cost per token) ----
-const HARD_STOP = 0.82;
-const PARTIAL_TP = 1.6; // sell half here, let the rest ride the trail
-const TRAIL_ARM = 1.25;
-const TRAIL_GIVEBACK = 0.82; // exit at 82% of the peak ratio once armed
-const SOFT_TIME_STOP_SEC = 600; // 10 min without +10%: the burst is over
-const HARD_TIME_STOP_SEC = 1500;
+const HARD_STOP = 0.92;
+const PARTIAL_TP = 1.22; // sell half here, let the rest ride the trail
+const TRAIL_ARM = 1.10;
+const TRAIL_GIVEBACK = 0.90; // exit at 82% of the peak ratio once armed
+const SOFT_TIME_STOP_SEC = 150; // 10 min without +10%: the burst is over
+const HARD_TIME_STOP_SEC = 540;
 const RESERVE_DRAIN = 0.65;
 const SELL_SLIPPAGE_BPS = 1500; // exits must fill; slippage cap is generous
 
 // ---- portfolio guards ----
-const MAX_ENTRIES = 60;
+const MAX_ENTRIES = 80;
 const EQUITY_FLOOR_SOL = 8.5; // stop opening new trades below this equity
 const DISTINCT_TARGET = 22; // guardrail is 20 round-tripped coins; aim past it
 const PACE_HORIZON_SEC = 4.5 * 3600; // want the target met well before 6h ends
@@ -244,7 +244,7 @@ function exitOrders(state: BotState): OrderInput[] {
     const heldSec = nowSec - meta.entrySec;
     const flow60 = flowOver(s, 60);
     const flowReversal =
-      flow60.sellSol > 0.8 && flow60.sellSol > flow60.buySol * 1.6 && ratio < meta.peakRatio * 0.93;
+      flow60.sellSol > 0.5 && flow60.sellSol > flow60.buySol * 1.3 && ratio < meta.peakRatio * 0.93;
     const drained =
       meta.entryReserveSol > 0 && s.lastReserveSol < meta.entryReserveSol * RESERVE_DRAIN;
 
@@ -253,7 +253,7 @@ function exitOrders(state: BotState): OrderInput[] {
     else if (meta.peakRatio >= TRAIL_ARM && ratio <= meta.peakRatio * TRAIL_GIVEBACK) sellFraction = 1;
     else if (flowReversal || drained) sellFraction = 1;
     else if (heldSec > HARD_TIME_STOP_SEC) sellFraction = 1;
-    else if (heldSec > SOFT_TIME_STOP_SEC && ratio < 1.1) sellFraction = 1;
+    else if (heldSec > SOFT_TIME_STOP_SEC && ratio < 1.05) sellFraction = 1;
     else if (!meta.partialSold && ratio >= PARTIAL_TP) sellFraction = 0.5;
 
     if (sellFraction > 0) {
@@ -331,7 +331,7 @@ function entryOrders(state: BotState, touched: Set<string>, slotsFree: number): 
   for (const cand of entryCandidates(state, touched)) {
     if (orders.length >= slotsFree) break;
     const capSol = Number(state.maxBuyLamports(cand.mint)) / SOL;
-    const sizeSol = Math.min(TARGET_BUY_SOL, capSol * 0.9, freeCashSol * 0.25);
+    const sizeSol = Math.min(TARGET_BUY_SOL, capSol * 0.95, freeCashSol * 0.25);
     if (sizeSol < MIN_BUY_SOL) continue;
     const s = stats.get(cand.mint);
     if (!s) continue;
